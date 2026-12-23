@@ -1,5 +1,5 @@
-/* Protocol Z 2.2 */
-var CACHE = 'pz-4';
+/* Protocol Z 2.4 */
+var CACHE = 'pz-6';
 self.addEventListener('install', function (e) {
   self.skipWaiting();
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(['./', 'icon.png']).catch(function () {}); }));

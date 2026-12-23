@@ -1027,6 +1027,9 @@ input[type="range"]::-moz-range-thumb { width: 28px; height: 28px; border: 0; bo
 #cd .cd-bot { position: relative; width: 100%; display: grid; gap: 18px; }
 #cd .cd-act { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 #cd .btn.plain { background: rgba(30, 25, 17, .6); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+#cd .btn.hold { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+#cd .btn.hold small { font: 400 12px/1 var(--f); color: var(--dim); }
+#cd .btn.hold .fill { background: rgba(255, 204, 0, .22); }
 
 /* ---------- ulaz u lab: poster kao izložak i tekst protokola ---------- */
 /* bez ulazne animacije cijelog sloja: prekriva sve i hvata dodir, pa ne smije ni na tren biti nevidljiv */
@@ -1049,6 +1052,10 @@ input[type="range"]::-moz-range-thumb { width: 28px; height: 28px; border: 0; bo
 
 /* ---------- džepni način ---------- */
 #pocket { position: fixed; inset: 0; z-index: 50; background: #000; color: var(--hot); display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: calc(var(--st) + 22px) 20px calc(var(--sb) + 26px); touch-action: none; }
+/* pauza u džepnom načinu: ista traka upozorenja preko vrha, brojke prigušene, stanje krupno */
+#pocket.held::before { content: ""; position: absolute; left: 0; right: 0; top: var(--st); height: 10px; background: var(--tape); }
+#pocket.held .p-nums { opacity: .42; }
+#pocket.held #p-state { display: block; font-size: 23px; line-height: 1.1; font-weight: 700; }
 #pocket .p-top { font-size: 15px; text-align: center; min-height: 3em; }
 #pocket .p-top b { display: block; font-size: 23px; line-height: 1.1; }
 #pocket .p-nums { text-align: center; transition: transform 1s; }
@@ -1284,7 +1291,7 @@ input[type="range"]::-moz-range-thumb { width: 28px; height: 28px; border: 0; bo
   <div class="cd-mid"><span class="cd-bio" id="cd-bio" aria-hidden="true"></span><div class="num cd-n" id="cd-n">3</div></div>
   <div class="cd-bot">
     <div class="tape" aria-hidden="true"></div>
-    <div class="cd-act"><button class="btn plain" id="cd-x">Odustani</button><button class="btn primary" id="cd-go">Kreni odmah</button></div>
+    <div class="cd-act"><button class="btn plain" id="cd-x">Odustani</button><button class="btn plain hold" id="cd-xh" hidden><i class="fill"></i><span>Odustani</span><small>drži 1 s</small></button><button class="btn primary" id="cd-go">Kreni odmah</button></div>
   </div>
 </div>
 
@@ -1749,9 +1756,9 @@ input[type="range"]::-moz-range-thumb { width: 28px; height: 28px; border: 0; bo
 
   function toGpx(rec, pts, name) {
     var out = ['<?xml version="1.0" encoding="UTF-8"?>',
-      '<gpx version="1.1" creator="Trag" xmlns="http://www.topografix.com/GPX/1/1">',
+      '<gpx version="1.1" creator="Protocol Z" xmlns="http://www.topografix.com/GPX/1/1">',
       '<metadata><time>' + new Date(rec.start).toISOString() + '</time></metadata>',
-      '<trk><name>' + esc(name || 'Trag') + '</name><type>' + (rec.type === 'walk' ? 'walking' : 'running') + '</type>'];
+      '<trk><name>' + esc(name || 'Protocol Z') + '</name><type>' + (rec.type === 'walk' ? 'walking' : 'running') + '</type>'];
     var open = false;
     pts.forEach(function (p) {
       if (p[4] === 1 || !open) { if (open) out.push('</trkseg>'); out.push('<trkseg>'); open = true; }
@@ -2007,7 +2014,10 @@ input[type="range"]::-moz-range-thumb { width: 28px; height: 28px; border: 0; bo
     fast: ['Prebrzo. Uspori.', 'Too fast. Ease off.'],
     slow: ['Presporo. Ubrzaj.', 'Too slow. Pick it up.'],
     pause: ['Pauza.', 'Paused.'],
-    resume: ['Nastavljamo.', 'Resuming.']
+    resume: ['Nastavljamo.', 'Resuming.'],
+    paused: ['Snimanje je na pauzi.', 'Recording is paused.'],
+    cdx: ['Start otkazan.', 'Start cancelled.'],
+    away: ['Snimanje stoji. Otvori Protocol Z.', 'Recording stopped. Open Protocol Z.']
   };
   function t(key, en) {
     var s = (T[key] || ['', ''])[en ? 1 : 0], a = arguments;
@@ -2015,6 +2025,426 @@ input[type="range"]::-moz-range-thumb { width: 28px; height: 28px; border: 0; bo
   }
 
   return { plural: plural, fem: fem, cap: cap, dur: dur, dist: dist, pace: pace, cue: cue, seg: seg, t: t, KIND: KIND };
+});
+
+/* Protocol Z – zombi zvukovi. Čista sinteza, bez snimki: izvor (glasnice) i filtar (usna šupljina), kao u sintezi govora,
+   samo s hrapavim, nepravilnim glasom, dahom i jekom podruma. Bez DOM-a i bez zvučnog izlaza: vraća uzorke.
+
+   Kako je glas složen:
+   - glasnice: niz impulsa na osnovnom tonu, s podrhtavanjem visine i jačine od titraja do titraja;
+     svaki drugi titraj može biti slabiji (škripavi, napukli glas), a preko svega može ići grubo treperenje (režanje);
+   - dah: šum koji prolazi kroz isti trakt, jači dok su glasnice otvorene, i zračni šum mimo trakta;
+   - trakt: četiri rezonatora usporedno (formanti), svaki sa svojom jačinom, koji klize od samoglasnika do samoglasnika;
+   - nakon toga izobličenje, prigušenje visokih i kratka jeka.
+
+   Postavke glasova (tablice TUNED, BEAT, HORDE, FAR) nisu pisane rukom nego tražene: vidi "ugođeni glasovi" niže. */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.PZZombie = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var SR = 24000, PI = Math.PI, CTL = 24;          // upravljanje (visina, formanti, jačina) osvježava se svake milisekunde
+  var BW = [110, 110, 160, 240];                    // širine formanata u Hz
+  /* Samoglasnici: prva četiri formanta. r je grleno "rr" (spušten treći formant), m zatvorena usta,
+     h neodređeni grleni samoglasnik, x razvučeno otvoreno "ae" (daje oštrinu u sredini jauka i režanja). */
+  var V = {
+    u: [310, 760, 2300, 3300], o: [460, 880, 2450, 3350], a: [740, 1130, 2500, 3450], e: [580, 1720, 2520, 3500],
+    r: [470, 1180, 1620, 3100], m: [270, 900, 2200, 3200], h: [560, 1020, 2400, 3350], x: [680, 1480, 2450, 3400]
+  };
+  /* Koliko inačica ima svaki zvuk; pri svakom sviranju bira se druga. */
+  var KINDS = { beat: 1, horde: 2, groan: 3, scream: 2, far: 2, growl: 2, gurgle: 2 };
+
+  function rng(seed) {       // mulberry32: isto sjeme uvijek daje isti zvuk
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  /* Vrijednost u točki x iz niza točaka [[x, v], ...], s mekim prijelazom. */
+  function at(pts, x) {
+    var i, a, b, u;
+    if (typeof pts === 'number') return pts;
+    if (x <= pts[0][0]) return pts[0][1];
+    for (i = 1; i < pts.length; i++) {
+      if (x < pts[i][0]) {
+        a = pts[i - 1]; b = pts[i];
+        u = (x - a[0]) / (b[0] - a[0]);
+        u = u * u * (3 - 2 * u);
+        return a[1] + (b[1] - a[1]) * u;
+      }
+    }
+    return pts[pts.length - 1][1];
+  }
+  function atV(pts, x, k) {     // isto, za k-ti formant samoglasnika
+    var i, a, b, u;
+    if (x <= pts[0][0]) return pts[0][1][k];
+    for (i = 1; i < pts.length; i++) {
+      if (x < pts[i][0]) {
+        a = pts[i - 1]; b = pts[i];
+        u = (x - a[0]) / (b[0] - a[0]);
+        u = u * u * (3 - 2 * u);
+        return a[1][k] + (b[1][k] - a[1][k]) * u;
+      }
+    }
+    return pts[pts.length - 1][1][k];
+  }
+  /* Sporo, glatko lutanje između -1 i 1 (rate promjena u sekundi): drhtaj glasa, nemir formanata. */
+  function drift(R, rate) {
+    var a = R() * 2 - 1, b = R() * 2 - 1, ph = R();
+    return function (dt) {
+      var u;
+      ph += dt * rate;
+      while (ph >= 1) { ph -= 1; a = b; b = R() * 2 - 1; }
+      u = ph * ph * (3 - 2 * ph);
+      return a + (b - a) * u;
+    };
+  }
+
+  /* ---------- jedan glas ---------- */
+  /* p: dur trajanje (s); f0 visina kroz vrijeme (logaritmi herca); jit, shim podrhtavanje visine i jačine po titraju;
+     wob, wobRate sporo lutanje visine; trem drhtaj jačine; oq, cl oblik titraja glasnica (vidi niže);
+     sub koliko je svaki drugi titraj slabiji; growl dubina grubog treperenja, gr njegov omjer prema osnovnom tonu;
+     chaos koliko se podrhtavanje pojačava kroz zvuk; breath dah kroz trakt; air zračni šum mimo trakta (airHz pojas); bub, bubRate grgljanje;
+     vow samoglasnici kroz vrijeme; amp jačine četiriju formanata; chest koliko ima dubine ispod prvog formanta;
+     size veličina tijela (manje = veće tijelo); bw širina formanata; pre isticanje viših prije izobličenja; drive izobličenje; lp gornja granica. */
+  function voice(p, R) {
+    var n = Math.round(p.dur * SR), out = new Float32Array(n), i, k, x, f, r, v, s, g, dg, sum, cnt, lvl, lp1, lp2, hp, hx, a, o;
+    var ph = R(), cyc = 0, jitC = 1, shimC = 1, gPrev = 0, gph = R(), gate = 1, bph = R(), bub = 1;
+    var y1 = [0, 0, 0, 0], y2 = [0, 0, 0, 0], G = [0, 0, 0, 0], B = [0, 0, 0, 0], C = [0, 0, 0, 0], RR = [0, 0, 0, 0], x1 = 0, x2 = 0, ch = 0;
+    var wob = drift(R, p.wobRate || 5), trem = drift(R, 4.3), fw = [drift(R, 3.1), drift(R, 3.9)], gw = drift(R, 6), bwob = drift(R, 5);
+    var f0 = 100, sub = 0, gd = 0, br = 0, env = 0, bd = 0, air = 0, gr = p.gr || 0.5, brate = p.bubRate || 14, ka = 1, bC = 1, bD = 1, gC = 1;
+    // oq: koliki dio titraja su glasnice otvorene; cl: koliki dio tog otvaranja otpada na zatvaranje.
+    // Što je zatvaranje kraće, glas je napetiji i oštriji (više viših tonova); dugo zatvaranje daje mukao, zadihan glas.
+    var oq = p.oq || 0.5, cl = p.cl || 0.14, tp = oq * (1 - cl), tn = oq * cl;
+    var amp = p.amp || [1, 0.6, 0.28, 0.12], chest = p.chest == null ? 0.5 : p.chest, cha = 1 - Math.exp(-2 * PI * 240 / SR);
+    var ar = Math.exp(-PI * 1800 / SR), ab = 2 * ar * Math.cos(2 * PI * (p.airHz || 2600) / SR), ac = -ar * ar, n1 = 0, n2 = 0, ay1 = 0, ay2 = 0, an;
+    var size = p.size || 1, bws = p.bw || 1, voiced = p.voiced == null ? 1 : p.voiced, dt = CTL / SR, pitch = p.pitch || 1;
+    for (i = 0; i < n; i++) {
+      if (i % CTL === 0) {
+        x = i / n;
+        f0 = Math.exp(at(p.f0, x)) * pitch * (1 + (p.wob || 0) * wob(dt));
+        sub = at(p.sub, x); gd = at(p.growl, x); br = at(p.breath, x); bd = p.bub ? at(p.bub, x) : 0; air = p.air ? at(p.air, x) : 0;
+        ka = p.chaos ? at(p.chaos, x) : 1;
+        env = at(p.env, x) * (1 + (p.trem || 0) * trem(dt));
+        gr = (p.gr || 0.5) * (1 + 0.07 * gw(dt));
+        brate = (p.bubRate || 14) * (1 + 0.45 * bwob(dt));
+        for (k = 0; k < 4; k++) {
+          f = atV(p.vow, x, k) * size * (k < 2 ? 1 + 0.04 * fw[k](dt) : 1);
+          r = Math.exp(-PI * BW[k] * bws / SR);
+          RR[k] = r; C[k] = -r * r; B[k] = 2 * r * Math.cos(2 * PI * f / SR);
+          G[k] = (1 - r) * amp[k] * (k & 1 ? -1 : 1);        // susjedni formanti idu u protufazi, da između njih ne nastane rupa
+        }
+      }
+      // glasnice
+      ph += f0 * jitC / SR;
+      if (ph >= 1) { ph -= 1; cyc++; jitC = 1 + p.jit * ka * (R() * 2 - 1); shimC = 1 + Math.min(0.9, p.shim * ka) * (R() * 2 - 1); }
+      g = ph < tp ? 0.5 * (1 - Math.cos(PI * ph / tp)) : ph < tp + tn ? Math.cos(0.5 * PI * (ph - tp) / tn) : 0;
+      dg = (g - gPrev) * SR / f0;
+      gPrev = g;
+      s = dg * shimC * ((cyc & 1) ? 1 - sub : 1) * voiced;
+      // režanje: grubo treperenje otprilike na pola osnovnog tona
+      if (gd > 0) {
+        gph += f0 * gr * gC / SR;
+        if (gph >= 1) { gph -= 1; gC = 0.82 + R() * 0.36; }      // nijedan drhtaj nije jednak prethodnom
+        gate += ((gph < 0.45 ? 1 : 1 - gd) - gate) * 0.12;
+        s *= gate;
+      }
+      // dah: šum koji prolazi kroz isti trakt, jači dok su glasnice otvorene
+      s += (R() * 2 - 1) * br * (0.4 + 0.6 * g) * 2.2;
+      // grgljanje: nepravilno zatvaranje grla
+      if (bd > 0) {
+        bph += brate * bC / SR;
+        if (bph >= 1) { bph -= 1; bC = 0.5 + R() * 1.3; bD = 0.45 + R() * 0.55; }      // mjehuri su nejednaki i po trajanju i po dubini
+        bub += ((bph < 0.5 ? 1 : 1 - bd * bD) - bub) * 0.02;
+        s *= bub;
+      }
+      s *= env;
+      // usna šupljina: četiri formanta usporedno, svaki sa svojom jačinom; ispod prvog formanta ostaje malo dubine (prsa)
+      ch += cha * (s - ch);
+      o = ch * chest * 0.25;
+      for (k = 0; k < 4; k++) {
+        v = G[k] * (s - RR[k] * x2) + B[k] * y1[k] + C[k] * y2[k];
+        y2[k] = y1[k]; y1[k] = v;
+        o += v;
+      }
+      x2 = x1; x1 = s;
+      // zračni šum mimo trakta (hrapavost, siktanje), prati jačinu, grgljanje i režanje
+      if (air > 0) {
+        an = R() * 2 - 1;
+        v = (1 - ar) * (an - ar * n2) + ab * ay1 + ac * ay2;
+        ay2 = ay1; ay1 = v; n2 = n1; n1 = an;
+        o += v * air * env * bub * gate * (0.25 + 0.75 * g) * 2.4;       // u ritmu glasnica, pa se stapa s glasom
+      }
+      out[i] = o;
+    }
+    // razina prije izobličenja: prosječna snaga glasnog dijela svodi se na istu vrijednost, da izobličenje uvijek jednako grize
+    sum = 0; cnt = 0;
+    for (i = 0; i < n; i++) { v = out[i] * out[i]; if (v > 1e-9) { sum += v; cnt++; } }
+    lvl = cnt ? 0.24 / Math.sqrt(sum / cnt) : 0;
+    // Isticanje viših prije izobličenja (polica od oko 1,1 kHz naviše), izobličenje (blaga asimetrija daje grlenost),
+    // prigušenje najviših u dva stupnja i rez najdubljeg.
+    a = 1 - Math.exp(-2 * PI * (p.lp || 4500) / SR);
+    k = p.pre == null ? 1 : p.pre;
+    g = Math.exp(-2 * PI * 1100 / SR);
+    r = Math.exp(-2 * PI * 110 / SR);
+    lp1 = 0; lp2 = 0; hp = 0; hx = 0; s = 0; x = 0; f = 0; dg = (p.drive || 1.5);
+    for (i = 0; i < n; i++) {
+      v = out[i] * lvl;
+      s = g * (s + v - x);                       // visoki dio signala
+      x = v;
+      v += k * s;
+      // izobličenje se računa i na pola koraka između uzoraka: manje lažnih tonova od preslikavanja
+      sum = 0.5 * (Math.tanh(dg * v + 0.18) + Math.tanh(dg * 0.5 * (v + f) + 0.18)) - 0.178;
+      f = v;
+      lp1 += a * (sum - lp1);
+      lp2 += a * (lp1 - lp2);
+      hp = r * (hp + lp2 - hx);
+      hx = lp2;
+      out[i] = hp;
+    }
+    return out;
+  }
+
+  /* ---------- jeka podruma ---------- */
+  function reverb(x, wet, fb, tail) {
+    var n = x.length + Math.round(tail * SR), out = new Float32Array(n), w = new Float32Array(n), i, k, s, y, inp, bo, sd = 0, sw = 0, m, g;
+    var CD = [25.3, 26.9, 28.9, 30.7, 32.2, 33.8], AD = [12.6, 10.0, 7.7], pd = Math.round(0.014 * SR);
+    var cb = [], ci = [], cf = [], ab = [], ai = [];
+    for (k = 0; k < CD.length; k++) { cb.push(new Float32Array(Math.round(CD[k] * SR / 1000))); ci.push(0); cf.push(0); }
+    for (k = 0; k < AD.length; k++) { ab.push(new Float32Array(Math.round(AD[k] * SR / 1000))); ai.push(0); }
+    for (i = 0; i < n; i++) {
+      inp = i >= pd && i - pd < x.length ? x[i - pd] : 0;
+      s = 0;
+      for (k = 0; k < cb.length; k++) {
+        y = cb[k][ci[k]];
+        cf[k] = y * 0.68 + cf[k] * 0.32;                // visoki u jeci brže trnu
+        cb[k][ci[k]] = inp + cf[k] * fb;
+        if (++ci[k] >= cb[k].length) ci[k] = 0;
+        s += y;
+      }
+      for (k = 0; k < ab.length; k++) {
+        bo = ab[k][ai[k]];
+        ab[k][ai[k]] = s + bo * 0.5;
+        if (++ai[k] >= ab[k].length) ai[k] = 0;
+        s = bo - s;
+      }
+      w[i] = s;
+    }
+    // omjer jeke i izravnog zvuka zadaje se kao omjer njihovih snaga, pa ne ovisi o samom zvuku
+    m = x.length;
+    for (i = 0; i < m; i++) { sd += x[i] * x[i]; sw += w[i] * w[i]; }
+    g = sw > 0 ? wet * Math.sqrt(sd / sw) : 0;
+    for (i = 0; i < n; i++) out[i] = (i < m ? x[i] : 0) + g * w[i];
+    return out;
+  }
+  function finish(x, peak) {    // najglasniji uzorak na zadanu razinu, meki početak i kraj
+    var i, m = 0, n = x.length, fi = Math.round(0.004 * SR), fo = Math.round(0.06 * SR), g;
+    for (i = 0; i < n; i++) if (Math.abs(x[i]) > m) m = Math.abs(x[i]);
+    g = m > 0 ? peak / m : 0;
+    for (i = 0; i < n; i++) x[i] *= g * (i < fi ? i / fi : 1) * (n - i < fo ? (n - i) / fo : 1);
+    return x;
+  }
+  /* Ujednačavanje glasnoće: zvukovi su svedeni na isti vrh, ali neki su "šiljati" (hropac, režanje) pa bi bili osjetno tiši od ostalih.
+     Tihi se pojača do zadane prosječne snage (najviše maxGain puta), a vrhovi se pritom meko zaoble umjesto da probiju. */
+  function level(x, target, maxGain) {
+    var i, n = x.length, s = 0, m = 0, g, k, lo, hi, t, P;
+    for (i = 0; i < n; i++) { s += x[i] * x[i]; if (Math.abs(x[i]) > m) m = Math.abs(x[i]); }
+    if (!m || !s) return x;
+    g = Math.min(maxGain, target / Math.sqrt(s / n));
+    if (g <= 1.02) return x;
+    lo = 0.01; hi = 6;                                    // k / tanh(k) = g: tihi dijelovi dobiju pojačanje g, vrh ostaje gdje je bio
+    for (i = 0; i < 40; i++) { k = 0.5 * (lo + hi); if (k / Math.tanh(k) < g) lo = k; else hi = k; }
+    t = Math.tanh(k); P = m;
+    for (i = 0; i < n; i++) x[i] = P * Math.tanh(k * x[i] / P) / t;
+    return x;
+  }
+  function lowpass(x, hz) {
+    var a = 1 - Math.exp(-2 * PI * hz / SR), s = 0, s2 = 0, i;
+    for (i = 0; i < x.length; i++) { s += a * (x[i] - s); s2 += a * (s - s2); x[i] = s2; }
+    return x;
+  }
+  function L(pts) { return pts.map(function (q) { return [q[0], Math.log(q[1])]; }); }    // visina se prelijeva po omjerima, ne po hercima
+
+  /* ---------- ugođeni glasovi ---------- */
+  /* Ovi recepti nisu pisani rukom nego traženi. Glas ima četrdesetak postavki, a autor ih ne može poslušati,
+     pa su tisuće nasumičnih inačica ocijenila dva modela za prepoznavanje zvuka: jedan poznaje razrede zvukova
+     ("jauk", "režanje", "vrisak", ali i "motor", "sintesajzer"), drugi uspoređuje zvuk s opisom riječima
+     ("zombi koji jauče" prema "motorna pila", "glas robota"). Najbolje su se križale i mijenjale, a ovdje su pobjednici.
+     Potraga je u lab/zombie_evo.mjs, tablicu upisuje lab/zombie_apply.mjs.
+
+     Jedan redak je jedan glas: seed sjeme šuma, dur trajanje, b osnovni ton (Hz) i njegov tijek (c1 vrh na početku, cMid sredina, cEnd kraj),
+     vow četiri samoglasnika kroz koja glas klizi, size veličina tijela, bw širina formanata, jit i shim podrhtavanje, wob lutanje visine,
+     trem drhtaj, oq i cl oblik titraja glasnica, sub0 i sub1 škripanje (sredina, kraj), gd i gr režanje, ch1 raspad na kraju,
+     br* dah i ai* zračni šum (početak, sredina, kraj), bub grgljanje, a2-a4 jačine viših formanata, chest dubina, pre, drive, lp boja,
+     att i rel ulaz i izlaz, wet i fb jeka. */
+  var VOW = { u: V.u, o: V.o, a: V.a, e: V.e, r: V.r, m: V.m, h: V.h, x: V.x };
+  /*TUNED<*/
+  var TUNED = {
+    groan: [
+      { seed: 10, dur: 1.879, b: 86.56, c1: 1.08, cMid: 1.1, cEnd: 0.85, vow: 'hhrr', size: 0.9329, bw: 0.8, jit: 0.1068, shim: 0.179, wob: 0.02089, wobRate: 7.666, trem: 0.008883, oq: 0.4608, cl: 0.2691, sub0: 0.2757, sub1: 0.4625, gd: 0.12, gr: 0.3148, ch1: 3, br0: 0.1152, br1: 0.5501, br2: 0.2229, ai0: 0.4665, ai1: 0, ai2: 0.4288, airHz: 2737, bub: 0, bubRate: 14, a2: 1.083, a3: 0.1635, a4: 0.3693, chest: 0.154, pre: 2.14, drive: 2.075, lp: 7123, att: 0.119, rel: 0.6124, wet: 0.1203, fb: 0.7253 },
+      { seed: 10, dur: 1.546, b: 100, c1: 1.189, cMid: 1.029, cEnd: 0.4731, vow: 'oumu', size: 0.9996, bw: 0.809, jit: 0.06676, shim: 0.3392, wob: 0, wobRate: 7.824, trem: 0.1226, oq: 0.4387, cl: 0.08, sub0: 0.07975, sub1: 0.1923, gd: 0.368, gr: 0.225, ch1: 1.893, br0: 0.5792, br1: 0.4632, br2: 1.069, ai0: 1.025, ai1: 0.07566, ai2: 0.1253, airHz: 3529, bub: 0, bubRate: 14, a2: 1.047, a3: 0.5396, a4: 0.2683, chest: 0.001671, pre: 2.108, drive: 1.125, lp: 6442, att: 0.1852, rel: 0.6236, wet: 0.2821, fb: 0.7344 },
+      { seed: 7, dur: 1.227, b: 125.5, c1: 1.201, cMid: 0.8631, cEnd: 0.5813, vow: 'xrro', size: 0.959, bw: 0.8, jit: 0.1294, shim: 0.3791, wob: 0.01751, wobRate: 9, trem: 0.09286, oq: 0.4082, cl: 0.1458, sub0: 0.193, sub1: 0.02056, gd: 0.2925, gr: 0.247, ch1: 2.137, br0: 0.1541, br1: 0.05898, br2: 1.009, ai0: 0.4826, ai1: 0, ai2: 1.285, airHz: 2321, bub: 0, bubRate: 14, a2: 1.052, a3: 0.5111, a4: 0.1873, chest: 0.6444, pre: 1.687, drive: 2.636, lp: 3000, att: 0.1607, rel: 0.88, wet: 0.2946, fb: 0.7296 }
+    ],
+    growl: [
+      { seed: 11, dur: 1.149, b: 95.42, c1: 1.085, cMid: 1.09, cEnd: 0.6367, vow: 'muum', size: 0.9955, bw: 0.8, jit: 0.08455, shim: 0.3587, wob: 0.06, wobRate: 7.096, trem: 0.1088, oq: 0.4, cl: 0.3078, sub0: 0.2465, sub1: 0.1997, gd: 0.6494, gr: 0.2423, ch1: 1.726, br0: 0.2025, br1: 0.5462, br2: 0.9386, ai0: 0.3011, ai1: 0.0005745, ai2: 0.3584, airHz: 1992, bub: 0, bubRate: 14, a2: 0.8454, a3: 0.676, a4: 0.1154, chest: 0.2658, pre: 1.479, drive: 1.181, lp: 6876, att: 0.2057, rel: 0.6487, wet: 0.3127, fb: 0.7 },
+      { seed: 6, dur: 1.183, b: 138, c1: 1.189, cMid: 1.1, cEnd: 0.7032, vow: 'mrmm', size: 0.932, bw: 0.8, jit: 0.09497, shim: 0.2325, wob: 0.0172, wobRate: 3, trem: 0.1582, oq: 0.542, cl: 0.36, sub0: 0.1829, sub1: 0.3437, gd: 0.5143, gr: 0.2677, ch1: 2.672, br0: 0.1334, br1: 0.8165, br2: 1.002, ai0: 0.445, ai1: 0.05412, ai2: 0.1436, airHz: 2028, bub: 0, bubRate: 14, a2: 0.936, a3: 0.4599, a4: 0.2792, chest: 0.6093, pre: 1.241, drive: 3.052, lp: 4374, att: 0.1168, rel: 0.55, wet: 0.05974, fb: 0.7518 }
+    ],
+    scream: [
+      { seed: 9, dur: 1.155, b: 330, c1: 1, cMid: 1.044, cEnd: 0.95, vow: 'aaau', size: 1.06, bw: 1.651, jit: 0.08936, shim: 0.1794, wob: 0.02, wobRate: 3, trem: 0.04132, oq: 0.6626, cl: 0.1015, sub0: 0.1854, sub1: 0.3072, gd: 0.1079, gr: 0.408, ch1: 2.909, br0: 0, br1: 0.2178, br2: 0.2804, ai0: 0.3518, ai1: 0.09788, ai2: 0.7918, airHz: 3296, bub: 0, bubRate: 14, a2: 0.4177, a3: 0.5995, a4: 0.1222, chest: 0.7615, pre: 1.544, drive: 2.011, lp: 6790, att: 0.1599, rel: 0.7578, wet: 0.07415, fb: 0.732 },
+      { seed: 12, dur: 1.2, b: 381.5, c1: 1.22, cMid: 1.058, cEnd: 0.8626, vow: 'maaa', size: 1.001, bw: 1.554, jit: 0.05686, shim: 0.2152, wob: 0.002729, wobRate: 7.514, trem: 0.1376, oq: 0.4789, cl: 0.08, sub0: 0.1661, sub1: 0.1342, gd: 0.4902, gr: 0.2698, ch1: 1.412, br0: 0.5696, br1: 0.3166, br2: 0, ai0: 1.033, ai1: 0.04373, ai2: 0.4473, airHz: 3126, bub: 0, bubRate: 14, a2: 1.1, a3: 0.1894, a4: 0.3161, chest: 0.03731, pre: 0.1973, drive: 1.67, lp: 6532, att: 0.1695, rel: 0.5829, wet: 0.1665, fb: 0.8166 }
+    ],
+    gurgle: [
+      { seed: 3, dur: 1.597, b: 72.62, c1: 1.064, cMid: 0.8784, cEnd: 0.4169, vow: 'ahah', size: 1.02, bw: 1.301, jit: 0.06605, shim: 0.1835, wob: 0.02846, wobRate: 7.483, trem: 0.02388, oq: 0.673, cl: 0.294, sub0: 0.4353, sub1: 0.4225, gd: 0.5926, gr: 0.3084, ch1: 2.187, br0: 0.1284, br1: 0.5714, br2: 1.046, ai0: 0.0799, ai1: 0, ai2: 0.2519, airHz: 2106, bub: 0.5074, bubRate: 18.94, a2: 1.055, a3: 0.5007, a4: 0.2561, chest: 0.4262, pre: 2.207, drive: 0.9336, lp: 7417, att: 0.1516, rel: 0.5795, wet: 0.07336, fb: 0.7159 },
+      { seed: 7, dur: 1.521, b: 93.41, c1: 1.078, cMid: 0.8, cEnd: 0.35, vow: 'ouou', size: 1.06, bw: 0.8, jit: 0.0319, shim: 0.2103, wob: 0.01065, wobRate: 4.043, trem: 0.03116, oq: 0.631, cl: 0.1772, sub0: 0.465, sub1: 0.485, gd: 0.6154, gr: 0.55, ch1: 1.203, br0: 1, br1: 0.3044, br2: 0, ai0: 0.2842, ai1: 0.06973, ai2: 0.133, airHz: 2373, bub: 0.6238, bubRate: 16.28, a2: 0.7817, a3: 0.3328, a4: 0.3946, chest: 0.1602, pre: 0.4413, drive: 0.8902, lp: 7472, att: 0.1601, rel: 0.6239, wet: 0.1105, fb: 0.7914 }
+    ]
+  };
+  /*>TUNED*/
+  function tuned(g, o) {
+    var b = g.b, gd = g.gd, w = g.vow;
+    return {
+      dur: g.dur * ((o && o.dur) || 1), size: g.size * ((o && o.size) || 1), bw: g.bw, pitch: (o && o.pitch) || 1,
+      f0: L([[0, b * 0.9], [0.12, b * g.c1], [0.55, b * g.cMid], [1, b * g.cEnd]]),
+      jit: g.jit, shim: g.shim, wob: g.wob, wobRate: g.wobRate, trem: g.trem, oq: g.oq, cl: g.cl, gr: g.gr,
+      sub: [[0, g.sub0], [0.6, g.sub0], [1, g.sub1]],
+      growl: gd ? [[0, gd * 0.6], [0.25, gd], [0.8, gd], [1, gd * 0.6]] : 0,
+      chaos: [[0, 1], [0.6, 1], [1, g.ch1]],
+      breath: [[0, g.br0], [0.3, g.br1], [0.8, g.br1], [1, g.br2]],
+      air: [[0, g.ai0], [0.3, g.ai1], [0.8, g.ai1], [1, g.ai2]], airHz: g.airHz,
+      bub: g.bub ? [[0, 0], [0.2, g.bub], [0.75, g.bub], [1, g.bub * 0.4]] : null, bubRate: g.bubRate,
+      vow: [[0, VOW[w.charAt(0)]], [0.3, VOW[w.charAt(1)]], [0.65, VOW[w.charAt(2)]], [1, VOW[w.charAt(3)]]],
+      env: [[0, 0], [g.att, 1], [g.rel, 0.85], [1, 0]],
+      amp: [1, g.a2, g.a3, g.a4], chest: g.chest, pre: g.pre, drive: g.drive, lp: g.lp
+    };
+  }
+  /* Glas iz tablice; o može promijeniti visinu, veličinu, trajanje i sjeme (tako horda od nekoliko recepata dobije mnogo različitih glasova). */
+  function one(kind, variant, o) {
+    var list = TUNED[kind], g = list[(variant | 0) % list.length];
+    return voice(tuned(g, o), rng(o && o.seed != null ? o.seed : g.seed));
+  }
+  /* Dah: gotovo bez glasa, promukli izdah. Služi samo u hordi. */
+  function hiss(R, o) {
+    return voice({
+      dur: 0.9 + R() * 0.4, pitch: o && o.pitch, size: (o && o.size) || 0.95, voiced: 0.25,
+      f0: L([[0, 62], [1, 48]]),
+      jit: 0.15, shim: 0.4, oq: 0.7, cl: 0.3,
+      sub: 0.5, growl: 0,
+      breath: [[0, 0], [0.3, 1.6], [0.8, 1.2], [1, 0]],
+      air: [[0, 0], [0.3, 1.5], [0.8, 1.2], [1, 0]],
+      vow: [[0, V.h], [0.5, V.a], [1, V.e]],
+      env: [[0, 0], [0.25, 1], [0.7, 0.8], [1, 0]],
+      amp: [0.7, 0.8, 0.7, 0.5], chest: 0.1, pre: 1, drive: 1.6, lp: 6500
+    }, R);
+  }
+  /* Otkucaj srca: dva duboka, mukla udarca, svaki od dva sloja.
+     Dubina: pravi duboki bas (ton koji brzo padne na pedesetak herca i dugo trne), kakav sviraju slušalice i veći zvučnici.
+     Tijelo: kraći, viši udarac koji klizi nadolje (do oko 400 Hz); to je jedino što od otkucaja ostane na malom zvučniku mobitela,
+     koji duboki bas ne može odsvirati. Zato je otkucaj na samom mobitelu tiši nego na slušalicama. Iznad toga nema ničega: bez "kuckanja".
+     Dubina: f1, e1 početni i završni ton (Hz), sweep koliko brzo ton pada, d1 i d2 koliko dugo trne prvi i drugi udarac.
+     Tijelo: bf, be početni i završni ton, bsweep pad tona, bd1 i bd2 trnjenje, body jačina prema dubini.
+     Šum: mukli prasak oko nzf herca (širina nzq), jačine nz, trne za nzd; pravi srčani tonovi su više šum nego ton.
+     Zajedničko: r2 omjer tona drugog udarca prema prvom, lvl2 njegova jačina, gap razmak, att koliko meko udarac počinje,
+     drive i bias blago izobličenje, lp gornja granica.
+     Ovo je inačica "Najdublji", koju je Matija 23. 12. 2026. izabrao na sluh između tri (prijašnja, duboka, najdublja):
+     gotovo sve je duboki bas, tijela ima tek toliko da udarac ima početak. Na zvučniku mobitela se zato jedva čuje.
+     Postavke odbačene inačice "Duboki" (više tijela, čujnija na mobitelu) čuva lab/beat-duboki.json. */
+  /*BEAT<*/
+  var BEAT = { f1: 149.4, e1: 47.06, sweep: 0.02342, d1: 0.1073, d2: 0.1298, bf: 369.8, be: 71.59, bsweep: 0.02004, bd1: 0.04596, bd2: 0.07714, body: 1.206, r2: 0.95, lvl2: 0.55, gap: 0.2475, att: 0.0113, drive: 1.194, bias: 0.3223, lp: 380, nz: 0.1991, nzf: 137.7, nzq: 1.649, nzd: 0.08332 };
+  /*>BEAT*/
+  function beat(R, P) {
+    var n, x, i, t, ph, pb, hits, h, i0, a, r = Math.exp(-2 * PI * 28 / SR), hp = 0, hx = 0, v, tb, s, q, lo, bd, hi, kq;
+    P = P || BEAT;
+    n = Math.round((P.gap + 0.5) * SR); x = new Float32Array(n);
+    hits = [[0, 1, P.d1, P.bd1, 1], [P.gap, P.r2, P.d2, P.bd2, P.lvl2]];      // početak, omjer tona, trnjenje dubine i tijela, jačina
+    kq = 1 / (P.nzq || 1);
+    for (h = 0; h < hits.length; h++) {
+      i0 = Math.round(hits[h][0] * SR); ph = 0; pb = 0; q = hits[h][1]; lo = 0; bd = 0;
+      a = 2 * Math.sin(PI * (P.nzf || 200) * q / SR);
+      for (i = i0; i < n; i++) {
+        t = (i - i0) / SR;
+        ph += 2 * PI * q * (P.e1 + (P.f1 - P.e1) * Math.exp(-t / P.sweep)) / SR;
+        pb += 2 * PI * q * (P.be + (P.bf - P.be) * Math.exp(-t / P.bsweep)) / SR;
+        s = Math.sin(ph) * Math.exp(-t / hits[h][2]) + P.body * Math.sin(pb) * Math.exp(-t / hits[h][3]);      // dubina + tijelo
+        if (P.nz) {                                                           // šum kroz pojasni filtar: mukli prasak
+          lo += a * bd; hi = (R() * 2 - 1) - lo - kq * bd; bd += a * hi;
+          s += bd * P.nz * Math.exp(-t / P.nzd);
+        }
+        x[i] += s * hits[h][4] * (1 - Math.exp(-t / P.att));
+      }
+    }
+    tb = Math.tanh(P.bias);
+    for (i = 0; i < n; i++) {
+      v = Math.tanh(P.drive * x[i] + P.bias) - tb;
+      hp = r * (hp + v - hx); hx = v;                                         // skida samo pomak i ono ispod sluha (28 Hz)
+      x[i] = hp;
+    }
+    return lowpass(lowpass(x, P.lp), P.lp);                                   // strmo odozgo
+  }
+  function addAt(mix, x, off, gain) {
+    var i, n = Math.min(x.length, mix.length - off);
+    for (i = 0; i < n; i++) mix[off + i] += x[i] * gain;
+  }
+  /* Horda: desetak glasova na raznim udaljenostima koji nadolaze, tutnjava ispod, pa jedan koji zareži i krikne sasvim blizu.
+     n broj glasova u pozadini, lpA + lpB koliko su prigušeni (dalji su tamniji), gA + gB koliko glasni, spread do kada se javljaju novi,
+     pA + pB raspon visine; growlAt/growlG i screamAt/screamG kada i koliko glasno režanje i krik sprijeda; rumble tutnjava; wet, fb jeka;
+     s0, s1 sjemena dviju inačica (od šesnaest iskušanih, dvije koje najviše zvuče kao čopor, a najmanje kao promet). */
+  /*HORDE<*/
+  var HORDE = { n: 7.683, lpA: 2233, lpB: 1622, gA: 0.6764, gB: 0.1348, spread: 2.3, pA: 0.892, pB: 0.5105, growlAt: 0.1743, growlG: 1.628, screamAt: 1.042, screamG: 1.925, rumble: 0.08969, wet: 0.1438, fb: 0.7625, s0: 7, s1: 8 };
+  /*>HORDE*/
+  function horde(R, P) {
+    var n = Math.round(3.4 * SR), mix = new Float32Array(n), j, x, k, i, br = 0, e, who = ['groan', 'growl', 'hiss', 'groan', 'gurgle', 'growl'], cnt;
+    P = P || HORDE; cnt = Math.round(P.n);
+    for (j = 0; j < cnt; j++) {
+      k = who[Math.floor(R() * who.length)];
+      x = k === 'hiss' ? hiss(R, { pitch: P.pA + R() * P.pB, size: 0.82 + R() * 0.14 })
+        : one(k, Math.floor(R() * 3), { pitch: P.pA + R() * P.pB, size: 0.9 + R() * 0.14, seed: Math.floor(R() * 4294967296) });
+      lowpass(x, P.lpA + R() * P.lpB);                                       // dalji su prigušeniji
+      addAt(mix, x, Math.round((j < 3 ? R() * 0.25 : R() * P.spread) * SR), P.gA + R() * P.gB);
+    }
+    addAt(mix, one('growl', Math.floor(R() * 2), { pitch: 0.95 }), Math.round(P.growlAt * SR), P.growlG);
+    addAt(mix, one('scream', Math.floor(R() * 2), { pitch: 0.92 }), Math.round(P.screamAt * SR), P.screamG);
+    for (i = 0; i < n; i++) {                                                // tutnjava
+      br += (R() * 2 - 1) * 0.05 - br * 0.004;
+      e = Math.sin(PI * Math.min(1, i / (n * 0.95)));
+      mix[i] += br * e * P.rumble;
+      mix[i] *= Math.min(1, i / (0.12 * SR)) * Math.min(1, (n - i) / (0.5 * SR));
+    }
+    return reverb(mix, P.wet, P.fb, 0.9);
+  }
+  /* Iz daljine: jedan od jauka, spušten, prigušen i utopljen u jeku. v koji jauk, pitch visina, lp prigušenje, wet i fb jeka. */
+  /*FAR<*/
+  var FAR = [{ v: 0, pitch: 0.9098, lp: 2600, wet: 0.3, fb: 0.8411 }, { v: 1, pitch: 0.994, lp: 2212, wet: 0.3194, fb: 0.9 }];
+  /*>FAR*/
+  function far(P) {
+    return reverb(lowpass(one('groan', P.v, { pitch: P.pitch }), P.lp), P.wet, P.fb, 1.3);
+  }
+
+  function seedOf(kind, variant) {
+    var h = 2166136261, i;
+    for (i = 0; i < kind.length; i++) { h ^= kind.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h ^ Math.imul((variant | 0) + 1, 0x9E3779B1)) >>> 0;
+  }
+  var LOUD = 0.24;                                       // ciljana prosječna snaga glasova (vrh je 0,92)
+  /* Gotov zvuk: uzorci od -1 do 1, jedan kanal, SR uzoraka u sekundi. */
+  function render(kind, variant) {
+    var R, g;
+    if (TUNED[kind]) {                                   // jauk, režanje, krik, hropac: recept i sjeme kako su ocijenjeni u potrazi
+      g = TUNED[kind][(variant | 0) % TUNED[kind].length];
+      return level(finish(reverb(voice(tuned(g), rng(g.seed)), g.wet, g.fb, 0.7), 0.92), LOUD, 1.9);
+    }
+    R = rng(seedOf(kind, variant));
+    if (kind === 'beat') return finish(beat(R), 0.95);
+    if (kind === 'horde') return level(finish(horde(rng(1000 + ((variant | 0) % 2 ? HORDE.s1 : HORDE.s0))), 0.92), LOUD, 1.9);
+    if (kind === 'far') return finish(far(FAR[(variant | 0) % FAR.length]), 0.6);
+    return new Float32Array(0);
+  }
+
+  /* lab: građevni dijelovi za pokuse u lab/zombie_try.mjs (traženje boljih recepata); aplikacija ih ne koristi. */
+  return { SR: SR, KINDS: KINDS, render: render, lab: { voice: voice, reverb: reverb, finish: finish, lowpass: lowpass, V: V, L: L, rng: rng, tuned: tuned, one: one, hiss: hiss, addAt: addAt, TUNED: TUNED, beat: beat, horde: horde, far: far, seedOf: seedOf, BEAT: BEAT, HORDE: HORDE, FAR: FAR } };
 });
 
 </script>
@@ -2156,7 +2586,7 @@ var PZBrand = (function (D, IMG) {
 (function () {
   'use strict';
   /* ---------- osnovno ---------- */
-  var C = window.TragCore, P = window.PZPlan, Y = window.PZSay, VER = '2.2';
+  var C = window.TragCore, P = window.PZPlan, Y = window.PZSay, VER = '2.4';
   function $(id) { return document.getElementById(id); }
   function on(el, ev, fn, opt) { el.addEventListener(ev, fn, opt); }
   function txt(el, s) { if (el.__t !== s) { el.__t = s; el.textContent = s; } }
@@ -2259,7 +2689,7 @@ var PZBrand = (function (D, IMG) {
     coach: {
       on: true, name: 'Z', voice: '', rate: 1, short: true, km: 1, min: 0,
       say: { dist: true, time: true, avg: true, lap: true, pace: false, remain: true },
-      seg: true, beep: true, guard: true, gap: 40, pause: false
+      seg: true, beep: true, zombie: true, guard: true, gap: 40, pause: false
     },
     rnd: { total: 30, warm: 10, cool: 5, fLo: 30, fHi: 120, eLo: 60, eHi: 150 },
     rndSteps: null, hints: 0, pos: null, seenIntro: false
@@ -2444,12 +2874,92 @@ var PZBrand = (function (D, IMG) {
     tick: [[880, 0, 0.12]], go: [[1175, 0, 0.5]],
     fast: [[660, 0, 0.12], [990, 0.14, 0.3]], easy: [[990, 0, 0.12], [660, 0.14, 0.3]],
     alert: [[330, 0, 0.14], [330, 0.2, 0.14]],
+    pause: [[523, 0, 0.12], [392, 0.15, 0.3]], resume: [[392, 0, 0.12], [523, 0.15, 0.3]],
     goal: [[660, 0, 0.14], [880, 0.15, 0.14], [1320, 0.3, 0.45]], done: [[880, 0, 0.14], [660, 0.15, 0.14], [440, 0.3, 0.45]]
   };
-  function sfx(n) {
-    if (!S.cfg.coach.beep) return;
+  /* ---------- zombi zvukovi ---------- */
+  /* Zvukovi se slažu u samoj aplikaciji (src/zombie.js), bez snimki. ZMAP: koji događaj svira koji zvuk umjesto signala.
+     Događaji split (novi kilometar) i end (kraj) bez zombija nemaju zvuk, a slow (prespor si) tada svira obični signal upozorenja. */
+  var ZMAP = { tick: 'beat', go: 'horde', fast: 'scream', easy: 'far', slow: 'growl', split: 'groan', end: 'gurgle' };
+  var ZFALL = { slow: 'alert' };
+  /* Govor i zvuk ne idu jedan preko drugoga (iPhone bi zvuk stišao): coach smije progovoriti tek kad glasni dio zvuka prođe.
+     To se mjeri na samom zvuku (zloud), pa vrijedi i kad se recepti zvukova promijene. ZCAP: najdulje čekanje (s) za zvuk
+     preko čijeg se kraja smije govoriti (horda se nakon krika samo razilazi). */
+  var ZCAP = { horde: 2.9, far: 1.6 };
+  var ZB = {}, ZN = {}, ZQ = [], ZT = 0, ZEND = 0, ZCUR = null;      // složeni uzorci, inačica na redu, red za slaganje, kraj zvuka koji svira
+  function zsynth() { return window.PZZombie || null; }
+  /* Kada je glasni dio zvuka gotov (s): zadnji odsječak od 20 ms koji je još barem četvrtinu najglasnijeg. Ostatak je jeka. */
+  function zloud(x, sr) {
+    var w = Math.round(sr * 0.02), n = Math.floor(x.length / w), e = [], m = 0, i, j, s, last = 0;
+    for (i = 0; i < n; i++) { s = 0; for (j = i * w; j < (i + 1) * w; j++) s += x[j] * x[j]; e.push(s); if (s > m) m = s; }
+    for (i = 0; i < n; i++) if (e[i] > m * 0.0625) last = i;
+    return (last + 1) * w / sr;
+  }
+  function zget(kind, v) {
+    var id = kind + v, x;
+    if (!ZB[id]) { x = zsynth().render(kind, v); ZB[id] = { x: x, b: null, t: Math.min(zloud(x, zsynth().SR) + 0.12, ZCAP[kind] || 9) }; }
+    return ZB[id];
+  }
+  /* Slaganje u praznom hodu, jedan po jedan zvuk, najprije oni koji trebaju na startu: prvi otkucaj i horda ne smiju zastati. */
+  function zwarm() {
+    var Z = zsynth(), first = ['beat', 'horde', 'groan', 'scream', 'far', 'growl', 'gurgle'], v, k;
+    if (!Z || !S.cfg.coach.zombie || ZT) return;
+    ZQ = [];
+    for (v = 0; v < 3; v++) for (k = 0; k < first.length; k++) if (v < Z.KINDS[first[k]] && !ZB[first[k] + v]) ZQ.push([first[k], v]);
+    function step() {
+      var q = ZQ.shift();
+      ZT = 0;
+      if (!q || !S.cfg.coach.zombie) return;
+      if (S.cd) { ZQ.unshift(q); ZT = setTimeout(step, 2000); return; }      // tijekom odbrojavanja se ne slaže: otkucaji ne smiju kasniti
+      try { zget(q[0], q[1]); } catch (e) { return; }
+      ZT = setTimeout(step, 180);
+    }
+    ZT = setTimeout(step, 900);
+  }
+  /* Zvuk koji će uskoro trebati složi odmah (na dodir Kreni: otkucaj i horda), da u samom trenutku ništa ne zastane. */
+  function zneed(kind) {
+    var Z = zsynth();
+    if (!Z || !S.cfg.coach.zombie || !Z.KINDS[kind]) return;
+    try { zget(kind, ZN[kind] == null ? 0 : (ZN[kind] + 1) % Z.KINDS[kind]); } catch (e) { /* zvuk nije nužan */ }
+  }
+  function zstop() {
+    var c = ZCUR, a = AC;
+    ZCUR = null; ZEND = 0;
+    if (!c || !a) return;
+    try { c.g.gain.setValueAtTime(c.g.gain.value, a.currentTime); c.g.gain.linearRampToValueAtTime(0.0001, a.currentTime + 0.08); c.s.stop(a.currentTime + 0.1); } catch (e) { /* već je gotov */ }
+  }
+  function zplay(kind) {
+    var a = ac(), Z = zsynth(), v, q, src, g, up, i;
+    if (!a || !Z || !Z.KINDS[kind]) return false;
+    try {
+      v = ZN[kind] = ((ZN[kind] == null ? 0 : ZN[kind] + 1) % Z.KINDS[kind]);
+      q = zget(kind, v);
+      if (!q.b) {
+        try { q.b = a.createBuffer(1, q.x.length, Z.SR); q.b.getChannelData(0).set(q.x); }
+        catch (e) {      // preglednik koji ne prima ovu brzinu uzoraka: udvostruči je
+          up = new Float32Array(q.x.length * 2);
+          for (i = 0; i < q.x.length; i++) { up[2 * i] = q.x[i]; up[2 * i + 1] = 0.5 * (q.x[i] + (q.x[i + 1] || 0)); }
+          q.b = a.createBuffer(1, up.length, Z.SR * 2); q.b.getChannelData(0).set(up);
+        }
+      }
+      if (kind !== 'beat') zstop();              // novi zvuk prekida prethodni; otkucaji se smiju preklopiti s ostalim
+      src = a.createBufferSource(); g = a.createGain();
+      src.buffer = q.b;
+      g.gain.value = 0.9;
+      src.connect(g); g.connect(a.destination);
+      src.start();
+      if (kind !== 'beat') { ZCUR = { s: src, g: g }; ZEND = Date.now() + q.t * 1000; }
+      return true;
+    } catch (e) { return false; }
+  }
+  /* Zvuk događaja. Uz uključene zombi zvukove svira zombi (ako ga taj događaj ima), inače signal; plain traži baš signal. */
+  function sfx(n, plain) {
+    var c = S.cfg.coach, z = !plain && c.zombie && ZMAP[n];
+    if (z && zplay(z)) { S.sfxLog = (S.sfxLog || []).concat('z:' + z).slice(-40); return; }
+    n = SFX[n] ? n : ZFALL[n];
+    if (!n || !c.beep) return;
     S.sfxLog = (S.sfxLog || []).concat(n).slice(-40);
-    (SFX[n] || []).forEach(function (x) { tone(x[0], x[1], x[2]); });
+    SFX[n].forEach(function (x) { tone(x[0], x[1], x[2]); });
   }
 
   /* ---------- glas ---------- */
@@ -2466,36 +2976,83 @@ var PZBrand = (function (D, IMG) {
     if (v) return /^en/i.test(v.lang);
     return vs.length > 0;
   }
-  function say(text, urgent) {
-    if (!S.cfg.coach.on || !text || !('speechSynthesis' in window)) return;
+  /* Stanje govora. Safarijev pogon zna izgubiti rečenicu izgovorenu u istom trenu kad je prethodna prekinuta (cancel pa odmah speak),
+     a red govora mu zna i zapeti. Zato se nakon svakog prekida s novom rečenicom čeka četvrt sekunde, a zapeli red se sam isprazni.
+     cut: kad je govor zadnji put prekinut; gen: broj hitnih najava (odgođena rečenica od prije hitne se ne izgovara);
+     busy: otkad sintetizator neprekidno govori; open: je li govor otključan dodirom; mute: kad je krenula nečujna rečenica. */
+  var SP = { cut: 0, gen: 0, busy: 0, open: false, mute: 0, only: false };
+  function synth() { try { return 'speechSynthesis' in window ? window.speechSynthesis : null; } catch (e) { return null; } }
+  function speakNow(text, silent) {
+    var syn = synth(), u, v;
+    if (!syn) return;
     try {
-      var u = new SpeechSynthesisUtterance(text), v = voice();
+      u = new SpeechSynthesisUtterance(text); v = voice();
       if (v) { u.voice = v; u.lang = v.lang; } else u.lang = isEn() ? 'en-US' : 'hr-HR';
       u.rate = S.cfg.coach.rate || 1;
-      if (urgent && speechSynthesis.speaking) speechSynthesis.cancel();
-      speechSynthesis.speak(u);
+      if (silent) u.volume = 0;
+      SP.only = !!silent;
+      syn.speak(u);
     } catch (e) { /* glas nije nužan */ }
   }
-  function sayLater(text, ms) { setTimeout(function () { say(text); }, ms || 450); }
-  /* Prvi zvuk i prvi govor moraju krenuti iz dodira, inače ih iPhone kasnije ne pušta. */
-  function unlockSound() {
+  function hush() {
+    var syn = synth();
+    if (!syn) return;
+    try { syn.cancel(); } catch (e) { /* isto */ }
+    SP.cut = Date.now();
+    SP.busy = 0;
+  }
+  /* Stiša sve što se čuje: odgođene najave otpadaju, govor i zombi zvuk se prekidaju. Hitna najava počinje time. */
+  function quiet() {
+    var syn = synth();
+    SP.gen++;
+    zstop();
+    // Nečujna rečenica koja je upravo otključala govor ne prekida se: prava samo stane u red iza nje.
+    try { if (syn && (syn.speaking || syn.pending) && Date.now() - SP.mute > 600) hush(); } catch (e) { /* isto */ }
+  }
+  function say(text, urgent) {
+    var syn = synth(), wait, g;
+    if (urgent) quiet();
+    if (!S.cfg.coach.on || !text || !syn) return;
+    wait = Math.max(SP.cut + 250, ZEND) - Date.now();        // nakon prekida govora četvrt sekunde; a dok zombi zvuk traje, coach šuti
+    if (wait <= 0) { speakNow(text); return; }
+    g = SP.gen;
+    setTimeout(function () { if (g === SP.gen) speakNow(text); }, wait);
+  }
+  function sayLater(text, ms) { var g = SP.gen; setTimeout(function () { if (g === SP.gen) say(text); }, ms || 450); }
+  /* Ako sintetizator predugo neprekidno "govori", red je zapeo: isprazni ga, da sljedeća najava prođe.
+     Nijedna najava ne traje ni pola minute; sama nečujna rečenica traje trenutak. */
+  function voiceGuard(now) {
+    var syn = synth(), on;
+    if (!syn) return;
+    try { on = syn.speaking || syn.pending; } catch (e) { return; }
+    if (!on) { SP.busy = 0; return; }
+    if (!SP.busy) SP.busy = now;
+    else if (now - SP.busy > (SP.only ? 4000 : 60000)) hush();
+  }
+  /* Prvi zvuk i prvi govor moraju krenuti iz dodira, inače ih iPhone kasnije ne pušta. Ako u istom dodiru slijedi prava rečenica
+     (real), govor otključa ona; nečujna služi samo kad prave nema: coach bez imena uz odbrojavanje, nastavak nakon ponovnog otvaranja. */
+  function unlockSound(real) {
     ac();
-    try {
-      if ('speechSynthesis' in window) { var u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }
-    } catch (e) { /* nije nužno */ }
+    if (SP.open || !S.cfg.coach.on || !synth()) return;
+    SP.open = true;
+    if (!real) { SP.mute = Date.now(); speakNow(' ', true); }
   }
 
   /* ---------- ekran ostaje upaljen ---------- */
   function wake(want) {
     if (!('wakeLock' in navigator)) { S.wlFail = true; return; }
     if (want) {
-      if (S.wl || document.hidden) return;
+      // Dok jedan zahtjev traje, drugi se ne šalje (osim ako je prvi zapeo dulje od 5 s); višak koji ipak stigne odmah se otpušta.
+      if (S.wl || document.hidden || (S.wlBusy && Date.now() - S.wlTry < 5000)) return;
       S.wlTry = Date.now();
+      S.wlBusy = true;
       navigator.wakeLock.request('screen').then(function (l) {
+        S.wlBusy = false;
+        if (S.wl) { l.release().catch(function () {}); return; }
         S.wl = l; S.wlFail = false;
         l.addEventListener('release', function () { if (S.wl === l) S.wl = null; });
-        if (!recActive() && !S.cd) wake(false);
-      }).catch(function () { S.wlFail = true; });
+        if (!wakeWanted(Date.now())) wake(false);
+      }).catch(function () { S.wlBusy = false; S.wlFail = true; });
     } else if (S.wl) {
       var l = S.wl; S.wl = null;
       l.release().catch(function () {});
@@ -2535,15 +3092,17 @@ var PZBrand = (function (D, IMG) {
   function protocol(open) {
     var el = $('intro');
     el.hidden = !open;
-    if (open) el.scrollTop = 0;
-    else if (S.cfg && !S.cfg.seenIntro) { S.cfg.seenIntro = true; saveCfg(); }
+    if (open) { el.scrollTop = 0; return; }
+    if (S.cfg && !S.cfg.seenIntro) { S.cfg.seenIntro = true; saveCfg(); }
+    if (S.gate) { S.gate = false; syncWatch(); }      // prvi ulazak: GPS kreće tek sad, pa iPhone za lokaciju pita nakon postera
   }
   on($('in-go'), 'click', function () { protocol(false); });
   on($('h-id'), 'click', function () { protocol(true); });
 
   /* ---------- GPS ---------- */
   function syncWatch() {
-    var want = recActive() || !!S.cd || (S.view === 'home' && !document.hidden);
+    // S.gate: prvi ulazak, poster je još otvoren. GPS (a s njim i iPhoneovo pitanje za lokaciju) čeka da se poster zatvori.
+    var want = !S.gate && (recActive() || !!S.cd || (S.view === 'home' && !document.hidden));
     if (want && S.watch == null && 'geolocation' in navigator) {
       S.watch = navigator.geolocation.watchPosition(onPos, onGeoErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
     } else if (!want && S.watch != null) {
@@ -2757,18 +3316,24 @@ var PZBrand = (function (D, IMG) {
     return 'Slobodno ' + what;
   }
   function begin() {
-    var c = S.cfg, w;
+    var c = S.cfg, w, hi;
     if (recActive() || S.cd) return;
     if (S.geoErr === 1 || !('geolocation' in navigator)) { toast('Bez dozvole za lokaciju nema snimanja. Upute su u Postavkama.', 6000); return; }
     if (c.mode === 'plan') {
       w = planById(c.planId);
       if (!w || !P.flatten(w).length) { toast('Ovaj trening nema dionica. Složi ga u kartici Treninzi.', 5000); return; }
     }
-    unlockSound();
+    // Prvi govor mora krenuti iz samog dodira (iPhone ga inače kasnije ne pušta). Bez odbrojavanja to je "Krećemo",
+    // uz odbrojavanje pozdrav; nečujna rečenica ide samo ako pozdrava nema.
+    hi = c.countdown ? intro(isEn()) : '';
+    unlockSound(!c.countdown || !!hi);
     if (!c.countdown) { go(false); return; }
-    say(intro(isEn()), true);   // prvi pravi govor kreće iz samog dodira: iPhone ga inače kasnije ne pušta
+    say(hi, true);
+    zneed('beat'); zneed('horde');
     S.cd = { n: c.countdown, t: 0 };
     txt($('cd-sub'), modeLine());
+    // Dugo odbrojavanje je vrijeme da se mobitel spremi: tada se Odustani drži, da ga slučajan dodir u džepu ne okine.
+    $('cd-x').hidden = c.countdown > 10; $('cd-xh').hidden = !(c.countdown > 10);
     $('cd').hidden = false;
     cdDraw();
     sfx('tick');
@@ -2778,6 +3343,13 @@ var PZBrand = (function (D, IMG) {
       S.cd.n--;
       if (S.cd.n <= 0) { cdStop(); sfx('go'); go(true); } else { cdDraw(); sfx('tick'); }
     }, 1000);
+  }
+  /* Zvuk koji čeka da coach završi rečenicu (provjerava svakih 200 ms, najdulje 8 s). */
+  function sfxAfterSpeech(n, tries) {
+    var syn = synth(), busy = false;
+    try { busy = !!syn && (syn.speaking || syn.pending); } catch (e) { busy = false; }
+    if (busy && tries < 40) { setTimeout(function () { sfxAfterSpeech(n, tries + 1); }, 200); return; }
+    if (recActive() && S.st.status === 'rec') sfx(n);
   }
   function cdDraw() {
     var n = $('cd-n');
@@ -2792,7 +3364,10 @@ var PZBrand = (function (D, IMG) {
     $('cd').hidden = true;
   }
   on($('b-start'), 'click', begin);
-  on($('cd-x'), 'click', function () { cdStop(); wake(false); syncWatch(); });
+  /* Odustajanje se i izgovori: ako se dogodilo slučajno, čuje se da start nije krenuo. */
+  function cdCancel() { if (!S.cd) return; cdStop(); wake(false); syncWatch(); say(Y.t('cdx', isEn()), true); }
+  on($('cd-x'), 'click', cdCancel);
+  hold($('cd-xh'), 1000, cdCancel);
   on($('cd-go'), 'click', function () { cdStop(); sfx('go'); go(true); });
 
   /* Što coach kaže prije starta: tko je i što slijedi. */
@@ -2820,7 +3395,9 @@ var PZBrand = (function (D, IMG) {
     st.cue = { sd: c.coach.km > 0 ? c.coach.km * 1000 : 0, stt: c.coach.min > 0 ? c.coach.min * 60000 : 0, ld: 0, lm: 0 };
     st.cue.nd = st.cue.sd;
     st.cue.nt = st.cue.stt;
-    S.mapMode = false; S.follow = true; S.lastTouch = now; S.plFor = null;
+    S.mapMode = false; S.follow = true; S.plFor = null;
+    // Nakon dugog odbrojavanja mobitel je već spremljen: zadnji dodir ostaje onaj pravi, pa se džepni način uključi čim snimanje krene.
+    if (!(counted && c.countdown > 10)) S.lastTouch = now;
     c.hints = (c.hints || 0) + 1;
     if (S.fix) c.pos = [S.fix.lat, S.fix.lon];
     saveCfg();
@@ -2831,15 +3408,22 @@ var PZBrand = (function (D, IMG) {
     wake(true);
     hi = counted ? '' : intro(E);
     say((hi ? hi + ' ' : '') + Y.t('go', E), !counted);
+    // Bez odbrojavanja pozdrav mora krenuti iz samog dodira, pa zvuk starta (horda) dolazi tek kad coach završi rečenicu.
+    if (!counted && c.coach.zombie) setTimeout(function () { if (S.st === st) sfxAfterSpeech('go', 0); }, 600);
+    if ((c.coach.on || c.coach.zombie) && c.hints <= 2) toast(c.coach.on ? 'Ne čuješ coacha? Isključi nečujni način i pojačaj zvuk.' : 'Ne čuješ zvukove? Isključi nečujni način i pojačaj zvuk.', 7000);
     saveLive();
   }
 
   /* ---------- coach, trening, cilj ---------- */
   function flash(el) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
+  // Klasa se nakon bljeska skida: inače bi se bljesak ponovio svaki put kad se element opet prikaže (povratak s karte na brojke).
+  ['r-lane-split', 'pl'].forEach(function (id) {
+    on($(id), 'animationend', function (e) { if (e.target === e.currentTarget) e.currentTarget.classList.remove('flash'); });
+  });
   function handle(ev) {
     for (var i = 0; i < ev.length; i++) {
       var e = ev[i];
-      if (e.type === 'split') flash($('r-lane-split'));
+      if (e.type === 'split') { flash($('r-lane-split')); sfx('split'); }      // uz zombi zvukove: jauk na svakom kilometru
       else if (e.type === 'gap') toast('Prekid snimanja od ' + dur(e.gap.ms) + '. Taj dio računam kao ravnu liniju, ' + e.gap.d + ' m.', 8000);
       else if (S.cfg.coach.pause && (e.type === 'autopause' || e.type === 'resume') && S.st.pts.length) say(Y.t(e.type === 'resume' ? 'resume' : 'pause', isEn()));
     }
@@ -2917,7 +3501,7 @@ var PZBrand = (function (D, IMG) {
     off = P.offPace(r, q.p, paceTol(q));
     if (!off) { st.gOff = null; return; }
     if (!st.gOff || st.gOff.d !== off) st.gOff = { d: off, t: now };
-    if (c.guard && now - st.gOff.t >= (q.dev ? 8000 : 12000) && now - (st.gT || 0) > c.gap * 1000) { st.gT = now; sfx('alert'); sayLater(Y.t(off, isEn())); }
+    if (c.guard && now - st.gOff.t >= (q.dev ? 8000 : 12000) && now - (st.gT || 0) > c.gap * 1000) { st.gT = now; sfx(off === 'slow' ? 'slow' : 'alert'); sayLater(Y.t(off, isEn())); }      // prespor si: uz zombi zvukove režanje za leđima
   }
 
   /* ---------- polja na ekranu ---------- */
@@ -2989,6 +3573,7 @@ var PZBrand = (function (D, IMG) {
     txt($('r-clock'), DF_TIME.format(now));
     $('v-rec').classList.toggle('paused', st.status === 'paused' || !!st.auto);
     $('v-rec').classList.toggle('held', st.status === 'paused');     // ručna pauza: traka upozorenja preko vrha, da je ne previdiš
+    $('pocket').classList.toggle('held', st.status === 'paused');    // ista traka i u džepnom načinu
 
     // trening
     $('pl').hidden = !rt;
@@ -3039,10 +3624,29 @@ var PZBrand = (function (D, IMG) {
   }
 
   /* ---------- pauza, kraj, karta ---------- */
+  /* Ručna pauza se čuje, i kad je pritisne džep. Ako se u pauzi odmakneš od mjesta gdje je uključena, coach podsjeti da se ne snima:
+     prvi put nakon stotinjak metara, zatim svakih 250, najviše pet puta. */
+  function pauseMark(now, later) {   // later: mjesto pauze nije poznato (aplikacija je tek otvorena), uzima se prva točka koja stigne
+    var f = S.fix, p = S.st.pts, L = p.length ? p[p.length - 1] : null;
+    S.pz = { p: later ? null : f && now - f.t < 10000 && f.acc <= 35 ? [f.lat, f.lon] : L ? [L[0], L[1]] : null, next: 100, n: 0 };
+  }
+  function pauseTick(now) {
+    var z = S.pz, f = S.fix, d;
+    if (!z || z.n >= 5 || !f || now - f.t > 5000 || !(f.acc <= 35)) return;
+    if (!z.p) { z.p = [f.lat, f.lon]; return; }
+    d = C.hav(z.p[0], z.p[1], f.lat, f.lon);
+    if (d < Math.max(z.next, 3 * f.acc)) return;
+    z.n++;
+    z.next = d + 250;
+    sfx('alert');
+    sayLater(Y.t('paused', isEn()), 400);
+    toast('Snimanje je na pauzi. Za nastavak dodirni Nastavi.', 7000);
+  }
   on($('b-pause'), 'click', function () {
-    var st = S.st, now = Date.now();
+    var st = S.st, now = Date.now(), E = isEn();
     if (!recActive()) return;
-    if (st.status === 'rec') { C.pause(st, now); liveSync(); } else { C.resume(st, now); wake(true); }
+    if (st.status === 'rec') { C.pause(st, now); liveSync(); pauseMark(now); sfx('pause'); say(Y.t('pause', E), true); }
+    else { C.resume(st, now); S.pz = null; wake(true); sfx('resume'); say(Y.t('resume', E), true); }
     renderRecStatic();
     renderRec(now);
     saveLive();
@@ -3074,13 +3678,17 @@ var PZBrand = (function (D, IMG) {
   hold($('b-stop'), 1000, function () {
     if (!recActive()) return;
     var st = S.st, now = Date.now(), E = isEn();
+    if (st.status === 'paused' && st.pauseT) now = Math.min(now, st.pauseT);   // završiš li iz pauze, aktivnost je gotova kad je pauza počela
     C.stop(st, now);
+    S.pz = null;
     if (st.rt) P.finish(st.rt, C.activeMs(st, now), st.dist, st.mvClosed);
     if (st.plan && st.plan.id === 'rnd') rndSteps(true);   // nasumični fartlek idući put ispadne drukčije
     wake(false);
     pocket(false);
     saveLive();
-    say(st.dist >= 100 ? Y.t('end', E, Y.dist(st.dist, E), Y.dur(st.mvClosed, E)) : Y.t('endShort', E), true);
+    quiet();
+    sfx('end');      // uz zombi zvukove: hropac, a coach kaže svoje tek nakon njega
+    say(st.dist >= 100 ? Y.t('end', E, Y.dist(st.dist, E), Y.dur(st.mvClosed, E)) : Y.t('endShort', E));
     openRun(buildRec(st), st.pts, true);
   });
   on($('b-map'), 'click', function () {
@@ -3109,20 +3717,37 @@ var PZBrand = (function (D, IMG) {
     if (!S.pocket) return;
     $('p-nums').style.transform = 'translate(' + Math.round((Math.random() - 0.5) * 18) + 'px,' + Math.round((Math.random() - 0.5) * 28) + 'px)';
   }, 45000);
-  on(document, 'pointerdown', function () {
-    S.lastTouch = Date.now();
-    if (recActive()) { if (!S.wl) wake(true); ac(); }   // dodir ujedno budi zvuk ako ga je iPhone uspavao (poziv, druga aplikacija)
-  }, true);
+  on(document, 'pointerdown', function () { S.lastTouch = Date.now(); }, true);
+  /* Dodir ujedno pali ekran, budi zvuk ako ga je iPhone uspavao (poziv, druga aplikacija) i otključava govor nakon ponovnog otvaranja
+     usred snimanja. iPhone to pušta tek iz dovršenog dodira (podignut prst, klik), ne iz samog spuštanja prsta. */
+  ['pointerup', 'touchend', 'click'].forEach(function (n) {
+    on(document, n, function () {
+      S.lastTouch = Date.now();
+      if (!recActive()) return;
+      if (!S.wl) wake(true);
+      unlockSound(false);
+    }, true);
+  });
 
   /* ---------- sat ---------- */
+  /* Ekran ostaje upaljen dok se snima. U ručnoj pauzi smije zaspati četvrt sata nakon zadnjeg dodira:
+     zaboravljena pauza ne smije preko noći isprazniti bateriju. Snimka pritom ostaje na pauzi. */
+  function wakeWanted(now) {
+    var st = S.st;
+    if (S.cd) return true;
+    if (!recActive()) return false;
+    return st.status === 'rec' || now - Math.max(st.pauseT || 0, S.lastTouch) < 900000;
+  }
   setInterval(function () {
-    if (!recActive()) { if (S.view === 'home' && !document.hidden) renderGps(); return; }
     var now = Date.now(), st = S.st;
+    voiceGuard(now);
+    if (!recActive()) { if (S.view === 'home' && !document.hidden) renderGps(); return; }
     handle(C.tick(st, now));
-    if (st.status === 'rec') { planTick(now); goalTick(now); coachTick(now); guardTick(now); }
+    if (st.status === 'rec') { planTick(now); goalTick(now); coachTick(now); guardTick(now); } else pauseTick(now);
     if (!document.hidden) renderRec(now);
-    if (!S.wl && !document.hidden && now - S.wlTry > 4000) wake(true);
-    if (S.cfg.pocket && !S.pocket && !S.mapMode && st.status === 'rec' && S.view === 'rec' && $('dlg').hidden && now - S.lastTouch > 20000) pocket(true);
+    if (!wakeWanted(now)) { if (S.wl) wake(false); } else if (!S.wl && !document.hidden && now - S.wlTry > 4000) wake(true);
+    // Džepni način se sam uključuje i u pauzi: mob u džepu ne smije ostati s otključanim gumbima Nastavi i Završi.
+    if (S.cfg.pocket && !S.pocket && !S.mapMode && S.view === 'rec' && $('dlg').hidden && now - S.lastTouch > 20000) pocket(true);
     if (now - S.lastSave > 5000) saveLive();
   }, 250);
 
@@ -3361,15 +3986,18 @@ var PZBrand = (function (D, IMG) {
     return d.getFullYear() + '-' + f2(d.getMonth() + 1) + '-' + f2(d.getDate()) + '-' + f2(d.getHours()) + f2(d.getMinutes());
   }
   function give(file, name) {   // dijeljenje ako mobitel zna, inače preuzimanje
-    var a;
-    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
-      navigator.share({ files: [file], title: name }).catch(function () {});
-      return;
+    var can = false;
+    function save() {
+      var a = h('a', { href: URL.createObjectURL(file), download: name });
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
     }
-    a = h('a', { href: URL.createObjectURL(file), download: name });
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    try { can = !!(file && navigator.canShare && navigator.canShare({ files: [file] })); } catch (e) { can = false; }
+    if (!can) { save(); return; }
+    // Odustajanje u izborniku dijeljenja nije greška. Sve ostalo jest, pa se datoteka tada ponudi kao preuzimanje:
+    // kopija i GPX moraju imati put s mobitela i kad dijeljenje zakaže.
+    navigator.share({ files: [file], title: name }).catch(function (e) { if (!e || e.name !== 'AbortError') save(); });
   }
   function giveFile(name, mime, text) {
     var f;
@@ -3787,10 +4415,16 @@ var PZBrand = (function (D, IMG) {
       function (x) { return k.say[x]; }, function (x, v) { k.say[x] = v; save(); }, 'Što coach kaže'), true));
     el.appendChild(opt('Najava dionica', 'U treningu kaže što slijedi: „Brzo. Jedna minuta.”', sw(function () { return k.seg; }, function (v) { k.seg = v; save(); }, 'Najava dionica')));
     el.appendChild(opt('Zvučni signali', 'Odbrojavanje i ton na izmjeni dionice.', sw(function () { return k.beep; }, function (v) { k.beep = v; save(); }, 'Zvučni signali')));
+    el.appendChild(opt('Zombi zvukovi', 'Otkucaji srca na odbrojavanju, horda na startu, jauk na svakom kilometru, krik na brzoj dionici, režanje kad zaostaješ za tempom, hropac na kraju. Coach govori tek kad zvuk utihne.',
+      sw(function () { return k.zombie; }, function (v) { k.zombie = v; save(); if (v) zwarm(); else quiet(); }, 'Zombi zvukovi')));
+    el.appendChild(opt('Poslušaj zombije', null, h('div', { class: 'chips', role: 'group', 'aria-label': 'Poslušaj zombi zvukove' },
+      [['beat', 'Otkucaji'], ['horde', 'Horda'], ['groan', 'Jauk'], ['scream', 'Krik'], ['far', 'Iz daljine'], ['growl', 'Režanje'], ['gurgle', 'Hropac']].map(function (z) {
+        return h('button', { text: z[1], onclick: function () { quiet(); if (zplay(z[0])) S.sfxLog = (S.sfxLog || []).concat('z:' + z[0]).slice(-40); else toast('Ovaj preglednik ne može svirati zvukove.'); } });
+      })), true));
     el.appendChild(opt('Čuvar tempa', 'Upozori kad si izvan ciljanog tempa.', sw(function () { return k.guard; }, function (v) { k.guard = v; save(); }, 'Čuvar tempa')));
     el.appendChild(opt('Razmak upozorenja', 'sekundi između dva upozorenja o tempu', stepper({ small: true, label: 'Razmak upozorenja u sekundama', get: function () { return k.gap; }, set: function (v) { k.gap = v; save(); }, fmt: String, dec: function (v) { return v - 10; }, inc: function (v) { return v + 10; }, min: 20, max: 180 })));
     el.appendChild(opt('Javi pauzu', 'Kaže kad sat stane jer stojiš i kad opet krene.', sw(function () { return k.pause; }, function (v) { k.pause = v; save(); }, 'Javi pauzu')));
-    el.appendChild(h('div', { class: 'stack' }, [btn('Poslušaj primjer', 'plain', function () { unlockSound(); sample(); sfx('fast'); })]));
+    el.appendChild(h('div', { class: 'stack' }, [btn('Poslušaj primjer', 'plain', function () { unlockSound(true); sample(); sfx('fast', true); })]));
     el.appendChild(h('p', { class: 'lab', style: 'margin-top:8px', text: 'Ako ga ne čuješ, isključi nečujni način i pojačaj zvuk.' }));
 
     /* ciljani tempo */
@@ -3815,7 +4449,7 @@ var PZBrand = (function (D, IMG) {
     el.appendChild(h('h2', { class: 'sign', text: 'Snimanje' }));
     el.appendChild(opt('Automatska pauza', 'Sat miruje dok stojiš.', sw(function () { return c.auto; }, function (v) { c.auto = v; save(); }, 'Automatska pauza')));
     el.appendChild(opt('Džepni način sam od sebe', 'Dvadeset sekundi nakon zadnjeg dodira ekran se zacrni i zaključa dodir.', sw(function () { return c.pocket; }, function (v) { c.pocket = v; save(); }, 'Džepni način sam od sebe')));
-    el.appendChild(opt('Odbrojavanje prije starta', null, segmented([[0, 'Bez'], [3, '3 s'], [5, '5 s'], [10, '10 s']], function () { return c.countdown; }, function (v) { c.countdown = v; save(); }, 'Odbrojavanje prije starta'), true));
+    el.appendChild(opt('Odbrojavanje prije starta', 'Uz zombi zvukove na odbrojavanju kuca srce. Na 30 sekundi stigneš spremiti mobitel.', segmented([[0, 'Bez'], [3, '3 s'], [5, '5 s'], [10, '10 s'], [30, '30 s']], function () { return c.countdown; }, function (v) { c.countdown = v; save(); }, 'Odbrojavanje prije starta'), true));
     el.appendChild(opt('Tjedni cilj', 'kilometara trčanja, nula ga isključuje', stepper({ small: true, label: 'Tjedni cilj u kilometrima', get: function () { return c.weekGoal; }, set: function (v) { c.weekGoal = v; save(); }, fmt: function (v) { return v ? String(v / 1000) : '–'; }, dec: function (v) { return v - (v > 50000 ? 5000 : 1000); }, inc: function (v) { return v + (v >= 50000 ? 5000 : 1000); }, min: 0, max: 300000 })));
 
     /* podaci */
@@ -3831,10 +4465,10 @@ var PZBrand = (function (D, IMG) {
     el.appendChild(h('h2', { class: 'sign', text: 'Da radi u džepu' }));
     el.appendChild(h('ul', { class: 'tips' }, [
       h('li', null, [h('b', { text: 'Ekran mora ostati upaljen.' }), ' iPhone web aplikaciji zaustavlja GPS čim se ekran zaključa. Dok snimaš, Protocol Z sam drži ekran upaljenim, a džepni način ga zacrni i zaključa dodir.']),
-      h('li', null, [h('b', { text: 'Vođeni pristup (Guided Access)' }), ' drži Protocol Z u prvom planu i isključuje dodir i bočnu tipku. Uključi ga u Postavke, Pristupačnost, Vođeni pristup i ondje za automatsko zaključavanje zaslona odaberi Nikada. Na trčanju: triput pritisni bočnu tipku, pa Započni.']),
-      h('li', null, [h('b', { text: 'Ako se ekran ipak gasi,' }), ' isključi Način male potrošnje dok snimaš: uz njega iPhone ne dopušta da ekran ostane upaljen.']),
+      h('li', null, [h('b', { text: 'Vođeni pristup (Guided Access)' }), ' drži Protocol Z u prvom planu, pa ga džep ne može zatvoriti. Uključi ga u Postavke, Pristupačnost, Vođeni pristup i ondje za automatsko zaključavanje zaslona odaberi Nikada. Na trčanju: triput pritisni bočnu tipku; prvi put u opcijama isključi bočnu tipku (po želji i dodir), pa Započni. Sesija se prekida istim trostrukim pritiskom.']),
+      h('li', null, [h('b', { text: 'Ako se ekran ipak gasi,' }), ' isključi Način male potrošnje dok snimaš: uz njega iPhone zna ne dopustiti da ekran ostane upaljen.']),
       h('li', null, [h('b', { text: 'Ikona na početnom zaslonu:' }), ' u Safariju Dijeli, pa Dodaj na početni zaslon. S ikone se otvara preko cijelog ekrana i podaci su ondje sigurniji: stranici u Safariju koju tjedan dana ne otvoriš iPhone smije obrisati spremljeno. Ikona ima svoje podatke, odvojene od Safarija, pa se odluči za jedno ili prenesi kopijom.']),
-      h('li', null, [h('b', { text: 'Lokacija:' }), ' kad pita, dopusti. Ako si odbio: Postavke, Privatnost i sigurnost, Lokacijske usluge, Safari web-stranice, Tijekom korištenja, uz uključenu Točnu lokaciju.']),
+      h('li', null, [h('b', { text: 'Lokacija:' }), ' kad pita, dopusti. Ako si odbio: Postavke, Privatnost i sigurnost, Lokacijske usluge, Safari web-stranice, Tijekom korištenja, uz uključenu Točnu lokaciju. Ako u Safariju radi, a s ikone ne, na dnu istog popisa otvori Usluge sustava i uključi pregledavanje weba u aplikacijama (In-App Web Browsing).']),
       h('li', null, [h('b', { text: 'Coach i glazba:' }), ' coach govori kroz ono na što je mobitel spojen, zvučnik ili slušalice. Hrvatski glas, ako ga nema na popisu, dodaje se u postavkama iPhonea pod Pristupačnost, Izgovarani sadržaj, Glasovi.'])]));
     /* identitet */
     el.appendChild(h('h2', { class: 'sign', text: 'Protocol Z' }));
@@ -3944,7 +4578,7 @@ var PZBrand = (function (D, IMG) {
     fetch(url, { cache: 'reload' }).then(function (r) {
       if (!r.ok) throw new Error('mreža');
       if (!('caches' in window)) return;
-      return caches.open('pz-4').then(function (c) { return c.put(url, r); });
+      return caches.open('pz-6').then(function (c) { return c.put(url, r); });
     }).then(function () { location.reload(); }).catch(function () { toast('Nema veze s internetom, ostaje ova verzija.'); });
   }
 
@@ -3954,12 +4588,17 @@ var PZBrand = (function (D, IMG) {
     if (document.hidden) {
       S.hiddenAt = now;
       if (S.cd) { cdStop(); wake(false); }
-      if (recActive()) saveLive();
+      if (recActive()) {
+        saveLive();
+        // U pozadini i uz zaključan ekran snimanje stoji, a džep zna zatvoriti aplikaciju ili ugasiti ekran.
+        // Coach to pokuša reći odmah, dok ga iPhone još nije utišao.
+        if (S.st.status === 'rec' && S.cfg.coach.on) speakNow(Y.t('away', isEn()));
+      }
     } else {
       away = S.hiddenAt ? now - S.hiddenAt : 0;
       S.hiddenAt = 0;
       S.lastTouch = now;
-      try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch (e) { /* nakon buđenja red govora zna ostati zaglavljen */ }
+      hush();      // nakon buđenja red govora zna ostati zaglavljen
       if (S.watch != null) { navigator.geolocation.clearWatch(S.watch); S.watch = null; }   // nakon buđenja pouzdanije je krenuti iznova
       if (recActive()) {
         if (S.st.status === 'rec' && away > 15000) toast('Ekran je bio ugašen ili je Protocol Z bio u pozadini ' + dur(away) + '. Za to vrijeme GPS nije snimao.', 9000);
@@ -3997,7 +4636,7 @@ var PZBrand = (function (D, IMG) {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
 
   Promise.all([dbGet('kv', 'cfg'), dbAll('runs'), dbGet('kv', 'live'), dbGet('kv', 'plans')]).then(function (r) {
-    var live = r[2];
+    var live = r[2], now = Date.now(), seen, stale;
     loadCfg(r[0]);
     S.runs = r[1] || [];
     sortRuns();
@@ -4005,19 +4644,31 @@ var PZBrand = (function (D, IMG) {
     if (live && live.v === 1 && live.status) {
       S.st = live;
       if (live.status === 'done') { openRun(buildRec(live), live.pts, true); return; }
+      // Snimanje koje je stajalo dulje od pola sata ne nastavlja samo: čeka na pauzi (od zadnje poznate točke) da ga nastaviš ili završiš.
+      seen = Math.max(live.lastFixT || 0, live.t0);
+      stale = live.status === 'rec' && now - seen > 1800000;
+      if (stale) C.pause(live, seen + 1000);
+      if (live.status === 'paused') pauseMark(now, true);
       show('rec');
       renderRecStatic();
-      renderRec(Date.now());
+      renderRec(now);
       wake(true);
-      toast(live.status === 'rec' ? 'Nastavljam započeto snimanje.' : 'Snimanje je na pauzi.', 5000);
+      // govor se nakon ponovnog otvaranja otključava tek dodirom
+      toast(stale ? 'Snimanje od ranije čeka na pauzi. Nastavi ga ili završi.'
+        : live.status === 'rec' ? 'Nastavljam započeto snimanje.' + (S.cfg.coach.on ? ' Dodirni ekran da se coach opet javlja.' : '')
+          : 'Snimanje je na pauzi.', stale ? 9000 : 6000);
     } else {
+      S.gate = !S.cfg.seenIntro && !S.noDb;     // prvi ulazak: poster i tekst protokola; GPS čeka da se poster zatvori
       show('home');
-      if (!S.cfg.seenIntro && !S.noDb) protocol(true);     // prvi ulazak: poster i tekst protokola
+      if (S.gate) protocol(true);
     }
   }).catch(function () { S.plans = S.plans.length ? S.plans : clone(DEF_PLANS); show('home'); })
-    .then(function () { S.ready = true; });     // postavke su učitane i prvi ekran je odabran
+    .then(function () { S.ready = true; zwarm(); });     // postavke su učitane i prvi ekran je odabran; zombi zvukovi se slažu u pozadini
 
-  window.__pz = { S: S, onPos: onPos, drawCard: drawCard, protocol: protocol };   // za provjeru u testovima
+  window.__pz = {   // za provjeru u testovima
+    S: S, onPos: onPos, drawCard: drawCard, protocol: protocol,
+    zombie: function () { return { ready: Object.keys(ZB).sort(), buffers: Object.keys(ZB).filter(function (k) { return !!ZB[k].b; }).sort(), playing: !!ZCUR, wait: Math.max(0, ZEND - Date.now()) }; }
+  };
 })();
 
 </script>
